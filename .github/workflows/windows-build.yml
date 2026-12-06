@@ -13,29 +13,48 @@ jobs:
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run test:focused
-      - run: npm run dist:win -- --publish never
+      - name: Run full focused test suite
+        id: tests
+        shell: pwsh
+        run: |
+          npm run test:focused 2>&1 | Tee-Object -FilePath windows-tests.log
+          exit $LASTEXITCODE
+      - name: Preserve test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-test-diagnostics
+          path: windows-tests.log
+          if-no-files-found: warn
+      - name: Package Windows diagnostic build
+        id: package
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        run: npm run dist:win -- --publish never
       - name: Verify packages and checksums
+        id: checksums
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: |
           $files = @(Get-ChildItem dist -Filter '*.exe' -File)
           if ($files.Count -ne 2) { throw 'Expected installer and portable executable' }
           $files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() && steps.checksums.outcome == 'success' }}
         with:
-          name: windows-x64
+          name: windows-x64-diagnostic
           path: |
             dist/*.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish isolated test prerelease
+        if: ${{ success() && steps.tests.outcome == 'success' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
